@@ -251,3 +251,7 @@ Find the binaries at `https://gitlab.com/pdftk-java/pdftk/-/releases`
 uv tool install urlscan
 uv tool install markitdown[pdf] --with "numpy<2.4.0"
 ```
+
+## yt-dlp
+- Binary: `yt-dlp`
+- Url: `https://github.com/yt-dlp/yt-dlp-nightly-builds/releases`
