@@ -27,7 +27,7 @@ return {
             end_point = "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
             api_key = "QWEN_API_KEY",
             name = "DashScope",
-            model = "qwen-plus",
+            model = "qwen3.7-flash",
             optional = {
               enable_thinking = false,
               max_tokens = 256,
