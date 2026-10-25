@@ -1,14 +1,33 @@
 #!/bin/sh
 
-# Displays today's precipication chance (☔), and daily low (🥶) and high (🌞).
+# Displays today's precipitation chance (☔), current temperature (🥶 at night,
+# 🌞 by day) and current wind speed in m/s ( icon, 🌪 when extreme).
 # Usually intended for the statusbar.
+#
+# Data comes from wttr.in's JSON format (format=j1). Parsing uses perl's core
+# JSON::PP module, so no extra dependency such as jq is needed.
 
 url="${WTTRURL:-wttr.in}"
-weatherreport="${XDG_CACHE_HOME:-$HOME/.cache}/weatherreport"
-loc=$(curl -s ipinfo.io/city)
+weatherreport="${XDG_CACHE_HOME:-$HOME/.cache}/weatherreport.json"
+lockfile="${XDG_RUNTIME_DIR:-/tmp}/weather.lock"
 
-# Get a weather report from 'wttr.in' and save it locally.
-getforecast() { timeout --signal=1 5s curl -sf "$url/$loc" > "$weatherreport" || exit 1; }
+# Only try the network when a wired or wireless interface is up.
+online() {
+	grep -q -m1 '^up$' /sys/class/net/w*/operstate 2>/dev/null ||
+		grep -q -m1 '^up$' /sys/class/net/e*/operstate 2>/dev/null
+}
+
+# Download a report to a temporary file and replace the cache only if it is
+# valid, so a failed download never leaves a broken or empty cache behind.
+getforecast() {
+	online || return 1
+	loc=$(timeout --signal=1 5s curl -s ipinfo.io/city) || return 1
+	[ -n "$loc" ] || return 1
+	tmp="$weatherreport.tmp"
+	timeout --signal=1 10s curl -sf "$url/$loc?format=j1" -o "$tmp" || return 1
+	readweather "$tmp" >/dev/null 2>&1 || { rm -f "$tmp"; return 1; }
+	mv "$tmp" "$weatherreport"
+}
 
 # Forecast should be updated only once a day.
 checkforecast() {
@@ -16,26 +35,82 @@ checkforecast() {
 		cut -d' ' -f1)" = "$(date '+%Y-%m-%d')" ]
 }
 
-getprecipchance() {
-	echo "$weatherdata" | sed '16q;d' |    # Extract line 16 from file
-		grep -wo "[0-9]*%" |           # Find a sequence of digits followed by '%'
-		sort -rn |                     # Sort in descending order
-		head -1q                       # Extract first line
+# Refresh the cache in the background. The lock makes sure only one refresh
+# runs at a time; retry until it succeeds, then signal the status bar.
+refresh() {
+	(
+		flock -n 9 || exit 0
+		until getforecast; do sleep 60; done
+		pkill -RTMIN+"${1:-5}" "${STATUSBAR:-dwmblocks}"
+	) 9>"$lockfile" &
 }
 
-getdailyhighlow() {
-	echo "$weatherdata" | sed '13q;d' |      # Extract line 13 from file
-		grep -o "m\\([-+]\\)*[0-9]\\+" | # Find temperatures in the format "m<signed number>"
-		sed 's/[+m]//g' |                # Remove '+' and 'm'
-		sort -g |                        # Sort in ascending order
-		sed -e 1b -e '$!d'               # Extract the first and last lines
+# Print: <precip %> <temp C> <night|day> <wind km/h>, tab separated.
+#  - precip: highest chance of rain or snow among today's hourly forecasts.
+#  - night: current local time is before sunrise or after sunset.
+readweather() {
+	perl -MJSON::PP -e '
+		local $/; my $d = JSON::PP->new->decode(<STDIN>);
+		my $cur  = $d->{current_condition}[0];
+		my $today = $d->{weather}[0];
+
+		my $precip = 0;
+		for my $h (@{ $today->{hourly} }) {
+			for my $k (qw(chanceofrain chanceofsnow)) {
+				$precip = $h->{$k} if $h->{$k} > $precip;
+			}
+		}
+
+		# "08:09 AM" -> minutes since midnight
+		my $toMin = sub {
+			my ($h, $m, $ap) = $_[0] =~ /(\d+):(\d+)\s*([AP]M)/i;
+			$h %= 12; $h += 12 if uc $ap eq "PM";
+			return $h * 60 + $m;
+		};
+		my ($rise, $set) = map { $toMin->($today->{astronomy}[0]{$_}) } qw(sunrise sunset);
+		my ($now) = (localtime)[2] * 60 + (localtime)[1];
+		my $night = ($now < $rise || $now >= $set) ? "night" : "day";
+
+		print join("\t", $precip, $cur->{temp_C}, $night, $cur->{windspeedKmph}), "\n";
+	' < "$1"
 }
 
-readfile() { weatherdata="$(cat "$weatherreport")" ;}
+# Map wind speed (km/h) to a level, based on the Beaufort scale:
+#   < 6   none     (calm)
+#   < 20  weak     (light to gentle breeze)
+#   < 39  strong   (moderate to fresh breeze)
+#   >= 39 extreme  (strong breeze and above)
+windlevel() {
+	if   [ "$1" -lt 6 ];  then echo none
+	elif [ "$1" -lt 20 ]; then echo weak
+	elif [ "$1" -lt 39 ]; then echo strong
+	else echo extreme
+	fi
+}
 
 showweather() {
-	readfile
-	printf "☔%s 🥶%s° 🌞%s°\n" "$(getprecipchance)" $(getdailyhighlow)
+	set -- $(readweather "$weatherreport" | tr '\t' ' ')
+	precip=$1 temp=$2 period=$3 wind=$4
+
+	if [ "$period" = night ]; then tempicon=🥶; else tempicon=🌞; fi
+
+	# km/h -> m/s, rounded to the nearest integer.
+	speed=$(awk -v k="$wind" 'BEGIN { printf "%.0f", k / 3.6 }')
+
+	level=$(windlevel "$wind")
+	if [ "$level" = extreme ]; then windicon=🌪; else windicon=''; fi
+
+	printf "☔%s%% %s%s° %s%sm/s\n" "$precip" "$tempicon" "$temp" \
+		"$windicon" "$speed"
+}
+
+# Show the cache if it is valid; otherwise print an empty block.
+showcached() {
+	if readweather "$weatherreport" >/dev/null 2>&1; then
+		showweather
+	else
+		echo
+	fi
 }
 
 case $BLOCK_BUTTON in
@@ -43,12 +118,18 @@ case $BLOCK_BUTTON in
 	2) getforecast && showweather ;;
 	3) notify-send "🌈 Weather module" "\- Left click for full forecast.
 - Middle click to update forecast.
-☔: Chance of rain/snow
-🥶: Daily low
-🌞: Daily high" ;;
+☔: Chance of rain/snow today (max hourly)
+🥶: Current temperature at night
+🌞: Current temperature by day
+: Wind speed in m/s (🌪 when extreme)" ;;
 	6) setsid -f "$TERMINAL" -e "$EDITOR" "$0" ;;
 esac
 
-checkforecast || getforecast
-
-showweather
+# Fresh cache: show it. Stale cache: show it now and refresh in the background
+# so the status bar never blocks on the network.
+if checkforecast && readweather "$weatherreport" >/dev/null 2>&1; then
+	showweather
+else
+	refresh "$@"
+	showcached
+fi
