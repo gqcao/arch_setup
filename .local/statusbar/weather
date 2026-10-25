@@ -29,10 +29,12 @@ getforecast() {
 	mv "$tmp" "$weatherreport"
 }
 
-# Forecast should be updated only once a day.
+# Forecast is considered fresh for one hour after it was last written.
+maxage=3600
 checkforecast() {
-	[ -s "$weatherreport" ] && [ "$(stat -c %y "$weatherreport" 2>/dev/null |
-		cut -d' ' -f1)" = "$(date '+%Y-%m-%d')" ]
+	[ -s "$weatherreport" ] || return 1
+	mtime=$(stat -c %Y "$weatherreport" 2>/dev/null) || return 1
+	[ $(( $(date +%s) - mtime )) -lt "$maxage" ]
 }
 
 # Refresh the cache in the background. The lock makes sure only one refresh
