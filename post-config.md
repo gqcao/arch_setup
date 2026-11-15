@@ -255,3 +255,7 @@ uv tool install markitdown[pdf] --with "numpy<2.4.0"
 ## yt-dlp
 - Binary: `yt-dlp`
 - Url: `https://github.com/yt-dlp/yt-dlp-nightly-builds/releases`
+
+## jq
+- Binary: `jq-linux-amd64`
+- Url: `https://github.com/jqlang/jq/releases`
