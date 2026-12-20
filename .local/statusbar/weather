@@ -40,11 +40,13 @@ checkforecast() {
 # Refresh the cache in the background. The lock makes sure only one refresh
 # runs at a time; retry until it succeeds, then signal the status bar.
 refresh() {
+	# Detach the refresh from stdout/stderr so a reader that consumes the
+	# block until EOF does not wait for the network.
 	(
 		flock -n 9 || exit 0
 		until getforecast; do sleep 60; done
 		pkill -RTMIN+"${1:-5}" "${STATUSBAR:-dwmblocks}"
-	) 9>"$lockfile" &
+	) 9>"$lockfile" >/dev/null 2>&1 &
 }
 
 # Print: <precip %> <temp C> <night|day> <wind km/h>, tab separated.
@@ -106,18 +108,9 @@ showweather() {
 		"$windicon" "$speed"
 }
 
-# Show the cache if it is valid; otherwise print an empty block.
-showcached() {
-	if readweather "$weatherreport" >/dev/null 2>&1; then
-		showweather
-	else
-		echo
-	fi
-}
-
 case $BLOCK_BUTTON in
 	1) setsid -f "$TERMINAL" -e less -Sf "$weatherreport" ;;
-	2) getforecast && showweather ;;
+	2) getforecast && { showweather; exit; } ;;
 	3) notify-send "🌈 Weather module" "\- Left click for full forecast.
 - Middle click to update forecast.
 ☔: Chance of rain/snow today (max hourly)
@@ -127,11 +120,21 @@ case $BLOCK_BUTTON in
 	6) setsid -f "$TERMINAL" -e "$EDITOR" "$0" ;;
 esac
 
-# Fresh cache: show it. Stale cache: show it now and refresh in the background
-# so the status bar never blocks on the network.
-if checkforecast && readweather "$weatherreport" >/dev/null 2>&1; then
+# Fresh cache: show it directly.
+# Stale cache: show it now and refresh in the background, so the status bar
+# never blocks on the network.
+# No usable cache: fetch synchronously, so the very first run already prints
+# the weather instead of an empty block (the background refresh would only
+# fill the cache for the next run).
+if readweather "$weatherreport" >/dev/null 2>&1; then
+	if checkforecast; then
+		showweather
+	else
+		refresh "$@"
+		showweather
+	fi
+elif getforecast; then
 	showweather
 else
-	refresh "$@"
-	showcached
+	echo
 fi
