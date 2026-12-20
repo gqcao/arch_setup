@@ -120,20 +120,17 @@ case $BLOCK_BUTTON in
 	6) setsid -f "$TERMINAL" -e "$EDITOR" "$0" ;;
 esac
 
-# Fresh cache: show it directly.
-# Stale cache: show it now and refresh in the background, so the status bar
-# never blocks on the network.
-# No usable cache: fetch synchronously, so the very first run already prints
-# the weather instead of an empty block (the background refresh would only
-# fill the cache for the next run).
-if readweather "$weatherreport" >/dev/null 2>&1; then
-	if checkforecast; then
-		showweather
-	else
-		refresh "$@"
-		showweather
-	fi
+# Cache is fresh (written less than $maxage ago): show it directly.
+# Cache is missing, stale or unreadable: refresh synchronously first, so the
+# printed block always reflects the current weather.
+# If that refresh fails (offline), fall back to the stale cache and keep
+# retrying in the background; with no cache at all, print an empty block.
+if checkforecast && readweather "$weatherreport" >/dev/null 2>&1; then
+	showweather
 elif getforecast; then
+	showweather
+elif readweather "$weatherreport" >/dev/null 2>&1; then
+	refresh "$@"
 	showweather
 else
 	echo
